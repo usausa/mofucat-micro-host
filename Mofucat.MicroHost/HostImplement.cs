@@ -1,5 +1,7 @@
 namespace Mofucat.MicroHost;
 
+using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 
 using Microsoft.Extensions.Configuration;
@@ -57,9 +59,10 @@ internal sealed class HostImplement : IHost
         using var sigTerm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context => HandleSignal(context, cts));
         // ReSharper restore AccessToDisposedClosure
 
+        var failure = new StrongBox<ExceptionDispatchInfo?>();
 #pragma warning disable CA2025
         var tasks = serviceProvider.GetServices<IHostRunner>()
-            .Select(x => RunRunnerAsync(x, cts))
+            .Select(x => RunRunnerAsync(x, cts, failure))
             .ToArray();
 #pragma warning restore CA2025
         try
@@ -70,22 +73,20 @@ internal sealed class HostImplement : IHost
         {
             // Ignore
         }
+
+        failure.Value?.Throw();
     }
 
-    private async Task RunRunnerAsync(IHostRunner runner, CancellationTokenSource cts)
+    private async Task RunRunnerAsync(IHostRunner runner, CancellationTokenSource cts, StrongBox<ExceptionDispatchInfo?> failure)
     {
         try
         {
             await runner.RunAsync(args, cts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        catch (Exception ex) when ((ex is not OperationCanceledException) || !cts.IsCancellationRequested)
         {
-            // Ignore
-        }
-        catch
-        {
+            Interlocked.CompareExchange(ref failure.Value, ExceptionDispatchInfo.Capture(ex), null);
             await cts.CancelAsync().ConfigureAwait(false);
-            throw;
         }
     }
 

@@ -18,4 +18,7 @@
     <File Path="Mofucat.MicroHost.sln.DotSettings" />
     <File Path="README.md" />
   </Folder>
+  <Folder Name="/Test/">
+    <Project Path="Mofucat.MicroHost.Tests/Mofucat.MicroHost.Tests.csproj" />
+  </Folder>
 </Solution>
