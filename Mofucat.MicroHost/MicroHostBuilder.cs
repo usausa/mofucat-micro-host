@@ -1,18 +1,16 @@
 namespace Mofucat.MicroHost;
 
-using System.Diagnostics.CodeAnalysis;
-
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Configuration.CommandLine;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 #pragma warning disable IDE0032
 #pragma warning disable CA1001
-[RequiresDynamicCode("Uses Microsoft.Extensions.DependencyInjection which requires dynamic code.")]
-[RequiresUnreferencedCode("Uses Microsoft.Extensions.DependencyInjection which requires unreferenced code.")]
-internal sealed class HostBuilder : IHostBuilder
+internal sealed class MicroHostBuilder : IMicroHostBuilder
 {
     private readonly string[] args;
 
@@ -24,7 +22,7 @@ internal sealed class HostBuilder : IHostBuilder
 
     private readonly HostEnvironment environment;
 
-    private readonly LoggingBuilder loggingBuilder;
+    private LoggingBuilder? loggingBuilder;
 
     private Func<IServiceProvider> createServiceProvider;
 
@@ -38,11 +36,24 @@ internal sealed class HostBuilder : IHostBuilder
 
     public IServiceCollection Services => services;
 
-    public ILoggingBuilder Logging => loggingBuilder;
+    public ILoggingBuilder Logging
+    {
+        get
+        {
+            if (loggingBuilder is null)
+            {
+                services.AddLogging();
+                loggingBuilder = new LoggingBuilder(services);
+            }
 
-    public HostBuilder(HostBuilderSettings? settings)
+            return loggingBuilder;
+        }
+    }
+
+    public MicroHostBuilder(HostBuilderSettings? settings)
     {
         args = settings?.Args is { } a ? [.. a] : [];
+        var useDefaults = !settings?.DisableDefaults ?? true;
 
         // Environment
         string contentRootPath;
@@ -60,12 +71,11 @@ internal sealed class HostBuilder : IHostBuilder
             contentRootPath = AppContext.BaseDirectory;
         }
 
-        environment = new HostEnvironment
+        environment = new HostEnvironment(new PhysicalFileProvider(contentRootPath))
         {
-            ApplicationName = settings?.ApplicationName ?? AppDomain.CurrentDomain.FriendlyName,
-            EnvironmentName = settings?.EnvironmentName ?? System.Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") ?? "Production",
-            ContentRootPath = contentRootPath,
-            ContentRootFileProvider = new PhysicalFileProvider(contentRootPath)
+            ApplicationName = settings?.ApplicationName,
+            EnvironmentName = settings?.EnvironmentName ?? ((useDefaults && (args.Length > 0)) ? GetEnvironmentArgument() : null) ?? System.Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") ?? "Production",
+            ContentRootPath = contentRootPath
         };
 
         // Default service provider factory
@@ -81,35 +91,36 @@ internal sealed class HostBuilder : IHostBuilder
         ownsConfiguration = settings?.Configuration is null;
         configuration = settings?.Configuration ?? new ConfigurationManager();
 
-        // Logging
-        loggingBuilder = new LoggingBuilder(services);
-
         // Add basic services
         services.AddSingleton<IConfiguration>(configuration);
         services.AddSingleton<IHostEnvironment>(environment);
 
         // Default
-        if (!settings?.DisableDefaults ?? true)
+        if (useDefaults)
         {
-            var reloadOnChange = settings?.ReloadConfigurationOnChange ?? true;
-            configuration.AddJsonFile(environment.ContentRootFileProvider, "appsettings.json", optional: true, reloadOnChange: reloadOnChange);
-            configuration.AddJsonFile(environment.ContentRootFileProvider, $"appsettings.{environment.EnvironmentName}.json", optional: true, reloadOnChange: reloadOnChange);
-            configuration.AddEnvironmentVariables();
-            if (args.Length > 0)
-            {
-                configuration.AddCommandLine(args);
-            }
-
-            services.AddLogging(logging =>
-            {
-                var loggingSection = configuration.GetSection("Logging");
-                if (loggingSection.Exists())
-                {
-                    logging.AddConfiguration(loggingSection);
-                }
-                logging.AddConsole();
-            });
+            AddDefaults(settings?.ReloadConfigurationOnChange ?? true);
         }
+    }
+
+    private string? GetEnvironmentArgument()
+    {
+        var provider = new CommandLineConfigurationProvider(args);
+        provider.Load();
+        return provider.TryGet(HostDefaults.EnvironmentKey, out var value) ? value : null;
+    }
+
+    private void AddDefaults(bool reloadOnChange)
+    {
+        configuration.AddJsonFile(environment.ContentRootFileProvider, "appsettings.json", optional: true, reloadOnChange: reloadOnChange);
+        configuration.AddJsonFile(environment.ContentRootFileProvider, $"appsettings.{environment.EnvironmentName}.json", optional: true, reloadOnChange: reloadOnChange);
+        configuration.AddEnvironmentVariables();
+        if (args.Length > 0)
+        {
+            configuration.AddCommandLine(args);
+        }
+
+        Logging.AddConfiguration(configuration.GetSection("Logging"));
+        Logging.AddConsole();
     }
 
     public void ConfigureContainer<TContainerBuilder>(IServiceProviderFactory<TContainerBuilder> factory, Action<TContainerBuilder>? configure = null)
@@ -125,7 +136,7 @@ internal sealed class HostBuilder : IHostBuilder
         configureContainer = containerBuilder => configure?.Invoke((TContainerBuilder)containerBuilder);
     }
 
-    public IHost Build()
+    public IMicroHost Build()
     {
         if (built)
         {
@@ -134,9 +145,16 @@ internal sealed class HostBuilder : IHostBuilder
 
         built = true;
 
+        if (loggingBuilder is null)
+        {
+            services.TryAddSingleton<ILoggerFactory>(static provider =>
+                new LoggerFactory(provider.GetServices<ILoggerProvider>(), new LoggerFilterOptions { MinLevel = LogLevel.Information }));
+            services.TryAddSingleton(typeof(ILogger<>), typeof(Logger<>));
+        }
+
         var serviceProvider = createServiceProvider();
 
-        return new HostImplement(args, serviceProvider, configuration, environment, ownsConfiguration);
+        return new MicroHostImplement(args, serviceProvider, configuration, environment, ownsConfiguration);
     }
 }
 #pragma warning restore CA1001

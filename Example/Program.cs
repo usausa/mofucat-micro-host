@@ -17,7 +17,7 @@ internal static class Program
     private static async Task Main(string[] args)
     {
         // HostBuilder
-        var builder = Host.CreateBuilder(args);
+        var builder = MicroHost.CreateBuilder(args);
 
         // Logging
         builder.Logging.ClearProviders();
@@ -84,7 +84,7 @@ internal sealed class Settings
 
 internal static class Extensions
 {
-    public static IHostBuilder UseFramework<TApplication>(this IHostBuilder builder)
+    public static IMicroHostBuilder UseFramework<TApplication>(this IMicroHostBuilder builder)
         where TApplication : class, IApplication
     {
         builder.Services.AddSingleton<IApplication, TApplication>();
@@ -102,7 +102,7 @@ internal sealed class FrameworkRunner : IHostRunner
         this.app = app;
     }
 
-    public ValueTask RunAsync(string[] args, CancellationToken cancellation)
+    public ValueTask RunAsync(string[] args, CancellationToken cancellationToken)
     {
         app.Run();
         return ValueTask.CompletedTask;

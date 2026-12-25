@@ -1,6 +1,6 @@
 namespace Mofucat.MicroHost;
 
-public interface IHost : IAsyncDisposable
+public interface IMicroHost : IAsyncDisposable
 {
     IServiceProvider Services { get; }
 
